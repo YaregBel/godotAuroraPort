@@ -33,10 +33,10 @@
 #ifdef WAYLAND_ENABLED
 
 #ifdef __FreeBSD__
-#include <dev/evdev/input-event-codes.h>
+#include <dev/evdev/input.h>
 #else
 // Assume Linux.
-#include <linux/input-event-codes.h>
+#include <linux/input.h>
 #endif
 
 // For the actual polling thread.
@@ -427,6 +427,13 @@ void WaylandThread::_wl_registry_on_global(void *data, struct wl_registry *wl_re
 		registry->wl_shm_name = name;
 		return;
 	}
+
+    // wl-shell
+    if (strcmp(interface, wl_shell_interface.name) == 0) {
+        registry->wl_shell = (struct wl_shell *)wl_registry_bind(wl_registry, name, &wl_shell_interface, 1);
+        registry->wl_shell_name = name;
+    	return;
+    }
 
 	// NOTE: Deprecated.
 	if (strcmp(interface, zxdg_exporter_v1_interface.name) == 0) {
@@ -1073,6 +1080,12 @@ void WaylandThread::_frame_wl_callback_on_done(void *data, struct wl_callback *w
 		// rendering if needed.
 		wl_surface_set_buffer_scale(ws->wl_surface, window_state_get_preferred_buffer_scale(ws));
 	}
+
+	// AURORA_PORTING: коммитим, чтобы compositor знал, что приложение отвечает
+	wl_surface_commit(ws->wl_surface);
+	wl_display_flush(ws->wayland_thread->wl_display);
+	print_verbose("Frame callback done: committed surface and scheduled next frame.");
+
 }
 
 void WaylandThread::_wl_surface_on_leave(void *data, struct wl_surface *wl_surface, struct wl_output *wl_output) {
@@ -3243,7 +3256,7 @@ void WaylandThread::seat_state_update_cursor(SeatState *p_ss) {
 		}
 	}
 
-	wl_pointer_set_cursor(p_ss->wl_pointer, p_ss->pointer_enter_serial, p_ss->cursor_surface, hotspot_x, hotspot_y);
+	//wl_pointer_set_cursor(p_ss->wl_pointer, p_ss->pointer_enter_serial, p_ss->cursor_surface, hotspot_x, hotspot_y);
 	wl_surface_set_buffer_scale(p_ss->cursor_surface, scale);
 	wl_surface_attach(p_ss->cursor_surface, cursor_buffer, 0, 0);
 	wl_surface_damage_buffer(p_ss->cursor_surface, 0, 0, INT_MAX, INT_MAX);
@@ -3350,39 +3363,49 @@ void WaylandThread::window_create(DisplayServer::WindowID p_window_id, int p_wid
 	}
 #endif
 
-	if (!decorated) {
-		// libdecor has failed loading or is disabled, we shall handle xdg_toplevel
-		// creation and decoration ourselves (and by decorating for now I just mean
-		// asking for SSDs and hoping for the best).
-		ws.xdg_surface = xdg_wm_base_get_xdg_surface(registry.xdg_wm_base, ws.wl_surface);
-		xdg_surface_add_listener(ws.xdg_surface, &xdg_surface_listener, &ws);
+    if (!decorated && registry.xdg_wm_base) {
+        ws.xdg_surface = xdg_wm_base_get_xdg_surface(registry.xdg_wm_base, ws.wl_surface);
+        xdg_surface_add_listener(ws.xdg_surface, &xdg_surface_listener, &ws);
 
-		ws.xdg_toplevel = xdg_surface_get_toplevel(ws.xdg_surface);
-		xdg_toplevel_add_listener(ws.xdg_toplevel, &xdg_toplevel_listener, &ws);
+        ws.xdg_toplevel = xdg_surface_get_toplevel(ws.xdg_surface);
+        xdg_toplevel_add_listener(ws.xdg_toplevel, &xdg_toplevel_listener, &ws);
 
-		if (registry.xdg_decoration_manager) {
-			ws.xdg_toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(registry.xdg_decoration_manager, ws.xdg_toplevel);
-			zxdg_toplevel_decoration_v1_add_listener(ws.xdg_toplevel_decoration, &xdg_toplevel_decoration_listener, &ws);
+        if (registry.xdg_decoration_manager) {
+            ws.xdg_toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(
+                registry.xdg_decoration_manager, ws.xdg_toplevel);
+            zxdg_toplevel_decoration_v1_add_listener(ws.xdg_toplevel_decoration, 
+                &xdg_toplevel_decoration_listener, &ws);
+            decorated = true;
+        }
+    }
+    // Попытка 3: Fallback на wl_shell (если xdg_shell недоступен)
+	// AURORA_PORTING
+    else if (!decorated && registry.wl_shell) {
+        ws.wl_shell_surface = wl_shell_get_shell_surface(registry.wl_shell, ws.wl_surface);
+        wl_shell_surface_set_toplevel(ws.wl_shell_surface);
+		wl_shell_surface_set_title(ws.wl_shell_surface, "Godot App");
+        print_verbose("Wayland: Using wl_shell fallback (xdg_wm_base not available).");
+    }
+    // Если ничего не доступно — ошибка
+    else {
+        ERR_FAIL_MSG("No supported shell protocol found (neither xdg_wm_base nor wl_shell).");
+    }
 
-			decorated = true;
-		}
-	}
+    // Настройка frame callback (общее для всех)
+    ws.frame_callback = wl_surface_frame(ws.wl_surface);
+    wl_callback_add_listener(ws.frame_callback, &frame_wl_callback_listener, &ws);
 
-	ws.frame_callback = wl_surface_frame(ws.wl_surface);
-	wl_callback_add_listener(ws.frame_callback, &frame_wl_callback_listener, &ws);
+    // Экспорт поверхности (если поддерживается)
+    if (registry.xdg_exporter_v2) {
+        ws.xdg_exported_v2 = zxdg_exporter_v2_export_toplevel(registry.xdg_exporter_v2, ws.wl_surface);
+        zxdg_exported_v2_add_listener(ws.xdg_exported_v2, &xdg_exported_v2_listener, &ws);
+    } else if (registry.xdg_exporter_v1) {
+        ws.xdg_exported_v1 = zxdg_exporter_v1_export(registry.xdg_exporter_v1, ws.wl_surface);
+        zxdg_exported_v1_add_listener(ws.xdg_exported_v1, &xdg_exported_v1_listener, &ws);
+    }
 
-	if (registry.xdg_exporter_v2) {
-		ws.xdg_exported_v2 = zxdg_exporter_v2_export_toplevel(registry.xdg_exporter_v2, ws.wl_surface);
-		zxdg_exported_v2_add_listener(ws.xdg_exported_v2, &xdg_exported_v2_listener, &ws);
-	} else if (registry.xdg_exporter_v1) {
-		ws.xdg_exported_v1 = zxdg_exporter_v1_export(registry.xdg_exporter_v1, ws.wl_surface);
-		zxdg_exported_v1_add_listener(ws.xdg_exported_v1, &xdg_exported_v1_listener, &ws);
-	}
-
-	wl_surface_commit(ws.wl_surface);
-
-	// Wait for the surface to be configured before continuing.
-	wl_display_roundtrip(wl_display);
+    wl_surface_commit(ws.wl_surface);
+    wl_display_roundtrip(wl_display);
 }
 
 struct wl_surface *WaylandThread::window_get_wl_surface(DisplayServer::WindowID p_window_id) const {
@@ -3488,16 +3511,35 @@ void WaylandThread::window_start_resize(DisplayServer::WindowResizeEdge p_edge, 
 #endif
 }
 
+//AURORA_PORTING
+void WaylandThread::_keep_alive_tick() {
+	while (true) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+
+		//std::lock_guard<std::mutex> lock(mutex);
+		WindowState &ws = main_window;
+
+		if (ws.wl_surface) {
+			wl_surface_commit(ws.wl_surface);
+			wl_display_flush(wl_display);
+		}
+	}
+}
+
+
+
 void WaylandThread::window_set_max_size(DisplayServer::WindowID p_window_id, const Size2i &p_size) {
 	// TODO: Use window IDs for multiwindow support.
+	// AURORA_PORTING. Added check for wl_shell
 	WindowState &ws = main_window;
-
-	Vector2i logical_max_size = p_size / window_state_get_scale_factor(&ws);
-
-	if (ws.wl_surface && ws.xdg_toplevel) {
-		xdg_toplevel_set_max_size(ws.xdg_toplevel, logical_max_size.width, logical_max_size.height);
+	if (ws.xdg_toplevel)
+	{
+		Vector2i logical_max_size = p_size / window_state_get_scale_factor(&ws);
+	
+		if (ws.wl_surface) {
+			xdg_toplevel_set_max_size(ws.xdg_toplevel, logical_max_size.width, logical_max_size.height);
+		}
 	}
-
 #ifdef LIBDECOR_ENABLED
 	if (ws.libdecor_frame) {
 		libdecor_frame_set_max_content_size(ws.libdecor_frame, logical_max_size.width, logical_max_size.height);
@@ -3509,14 +3551,17 @@ void WaylandThread::window_set_max_size(DisplayServer::WindowID p_window_id, con
 
 void WaylandThread::window_set_min_size(DisplayServer::WindowID p_window_id, const Size2i &p_size) {
 	// TODO: Use window IDs for multiwindow support.
+	// AURORA_PORTING. Переделал этот момент, чтобы не выполнять ничего, если не инициализирован xdg_toplevel
 	WindowState &ws = main_window;
+	if (ws.xdg_toplevel)
+	{
 
-	Size2i logical_min_size = p_size / window_state_get_scale_factor(&ws);
-
-	if (ws.wl_surface && ws.xdg_toplevel) {
-		xdg_toplevel_set_min_size(ws.xdg_toplevel, logical_min_size.width, logical_min_size.height);
+		Size2i logical_min_size = p_size / window_state_get_scale_factor(&ws);
+	
+		if (ws.wl_surface) {
+			xdg_toplevel_set_min_size(ws.xdg_toplevel, logical_min_size.width, logical_min_size.height);
+		}
 	}
-
 #ifdef LIBDECOR_ENABLED
 	if (ws.libdecor_frame) {
 		libdecor_frame_set_min_content_size(ws.libdecor_frame, logical_min_size.width, logical_min_size.height);
@@ -3925,7 +3970,30 @@ Error WaylandThread::init() {
 
 	ERR_FAIL_NULL_V_MSG(registry.wl_shm, ERR_UNAVAILABLE, "Can't obtain the Wayland shared memory global.");
 	ERR_FAIL_NULL_V_MSG(registry.wl_compositor, ERR_UNAVAILABLE, "Can't obtain the Wayland compositor global.");
-	ERR_FAIL_NULL_V_MSG(registry.xdg_wm_base, ERR_UNAVAILABLE, "Can't obtain the Wayland XDG shell global.");
+	
+    // Пытаемся получить xdg_wm_base
+    if (registry.xdg_wm_base_name != 0)
+    {
+    registry.xdg_wm_base = static_cast<xdg_wm_base*>(
+        wl_registry_bind(wl_registry, registry.xdg_wm_base_name, &xdg_wm_base_interface, 1));
+    }
+
+    // Если xdg_wm_base недоступен, пробуем wl_shell
+    if (registry.xdg_wm_base == nullptr && registry.wl_shell_name != 0)
+    {
+        registry.wl_shell = static_cast<wl_shell*>(
+        wl_registry_bind(wl_registry, registry.wl_shell_name, &wl_shell_interface, 1));  
+
+
+        if (registry.wl_shell != nullptr)
+        {
+            print_verbose("Wayland: Falling back to wl_shell (xdg_shell not available)")
+        }
+    }
+	std::thread(&WaylandThread::_keep_alive_tick, this).detach();
+
+    ERR_FAIL_NULL_V_MSG(registry.xdg_wm_base || registry.wl_shell, ERR_UNAVAILABLE, "Can't obtain the Wayland XDG or WL shell global.");
+
 
 	if (!registry.xdg_decoration_manager) {
 #ifdef LIBDECOR_ENABLED

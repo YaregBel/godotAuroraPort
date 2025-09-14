@@ -95,8 +95,8 @@ int EGLManager::_get_gldisplay_id(void *p_display) {
 		new_gldisplay.egl_display = eglGetPlatformDisplayEXT(_get_platform_extension_enum(), new_gldisplay.display, (attribs.size() > 0) ? attribs.ptr() : nullptr);
 #endif // EGL_EXT_platform_base
 	} else {
-		NativeDisplayType *native_display_type = (NativeDisplayType *)new_gldisplay.display;
-		new_gldisplay.egl_display = eglGetDisplay(*native_display_type);
+		NativeDisplayType native_display_type = (NativeDisplayType)new_gldisplay.display;
+		new_gldisplay.egl_display = eglGetDisplay(native_display_type);
 	}
 
 	ERR_FAIL_COND_V(eglGetError() != EGL_SUCCESS, -1);
@@ -287,8 +287,8 @@ Error EGLManager::window_create(DisplayServer::WindowID p_window_id, void *p_dis
 	if (GLAD_EGL_VERSION_1_5) {
 		glwindow.egl_surface = eglCreatePlatformWindowSurface(gldisplay.egl_display, gldisplay.egl_config, p_native_window, egl_attribs.ptr());
 	} else {
-		EGLNativeWindowType *native_window_type = (EGLNativeWindowType *)p_native_window;
-		glwindow.egl_surface = eglCreateWindowSurface(gldisplay.egl_display, gldisplay.egl_config, *native_window_type, nullptr);
+		EGLNativeWindowType native_window_type = (EGLNativeWindowType)p_native_window;
+		glwindow.egl_surface = eglCreateWindowSurface(gldisplay.egl_display, gldisplay.egl_config, native_window_type, nullptr);
 	}
 
 	if (glwindow.egl_surface == EGL_NO_SURFACE) {
@@ -459,19 +459,38 @@ Error EGLManager::initialize(void *p_native_display) {
 			attribs.push_back((EGLint)attrib);
 		}
 		tmp_display = eglGetPlatformDisplayEXT(_get_platform_extension_enum(), p_native_display, attribs.ptr());
+		if (tmp_display == EGL_NO_DISPLAY)
+		{
+			EGLint err = eglGetError();
+			ERR_PRINT(vformat("eglGetPlatformDisplayExt error: %s", err));
+		}
 #endif // EGL_EXT_platform_base
 	} else {
+		// Added some lines of code from example. AURORA_PORTING
+		int egl_version = gladLoaderLoadEGL(NULL);
+		if (!egl_version) {
+			printf("Unable to load EGL.\n");
+		}
+		printf("Loaded EGL %d.%d on first load.\n",
+			GLAD_VERSION_MAJOR(egl_version), GLAD_VERSION_MINOR(egl_version));
 		WARN_PRINT("EGL: EGL_EXT_platform_base not found during init, using default platform.");
-		EGLNativeDisplayType *native_display_type = (EGLNativeDisplayType *)p_native_display;
+		EGLNativeDisplayType* native_display_type = (EGLNativeDisplayType*)p_native_display;
 		tmp_display = eglGetDisplay(*native_display_type);
 	}
 
 	if (tmp_display == EGL_NO_DISPLAY) {
-		eglTerminate(tmp_display);
+		if (tmp_display != EGL_NO_DISPLAY)
+		{
+			eglTerminate(tmp_display);
+		}
 		ERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Can't get a valid initial EGL display.");
 	}
 
+	// Added printing of Display extensions. AURORA_PORTING
 	eglInitialize(tmp_display, nullptr, nullptr);
+	const char *display_exts = eglQueryString(tmp_display, EGL_EXTENSIONS);
+	print_line("Display extensions: " + String(display_exts));
+
 
 	int version = gladLoaderLoadEGL(tmp_display);
 	if (!version) {
@@ -513,15 +532,28 @@ Error EGLManager::initialize(void *p_native_display) {
 	}
 #endif
 
-	String client_extensions_string = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+// Added logging and macros and additional condition - GLAD_EGL_EXT_platform_base. AURORA_PORTING 
+#ifdef EGL_EXT_platform_base
+	printf("GLAD_EGL_EXT_platform_base is defined.");
 
-	// If the above method fails, we don't support client extensions, so there's nothing to check.
-	if (eglGetError() == EGL_SUCCESS) {
-		const char *platform = _get_platform_extension_name();
-		if (!client_extensions_string.split(" ").has(platform)) {
-			ERR_FAIL_V_MSG(ERR_UNAVAILABLE, vformat("EGL platform extension \"%s\" not found.", platform));
+	if (GLAD_EGL_EXT_platform_base)
+	{
+		String client_extensions_string = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+
+		String client_exts = eglQueryString(NULL, EGL_EXTENSIONS);
+		printf("Full client extensions");
+		print_line(client_exts);
+
+
+		// If the above method fails, we don't support client extensions, so there's nothing to check.
+		if (eglGetError() == EGL_SUCCESS) {
+			const char *platform = _get_platform_extension_name();
+			if (!client_exts.split(" ").has(platform)) {
+				ERR_FAIL_V_MSG(ERR_UNAVAILABLE, vformat("EGL platform extension \"%s\" not found.", platform));
+			}
 		}
 	}
+#endif
 
 	return OK;
 }

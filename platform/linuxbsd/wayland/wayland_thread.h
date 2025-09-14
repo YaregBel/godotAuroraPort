@@ -147,10 +147,16 @@ public:
 		List<struct wl_output *> wl_outputs;
 		List<struct wl_seat *> wl_seats;
 
+		struct wl_registry* registry = nullptr;
+
 		// xdg-shell globals.
 
 		struct xdg_wm_base *xdg_wm_base = nullptr;
 		uint32_t xdg_wm_base_name = 0;
+
+        //wl-shell globals.        
+        struct wl_shell* wl_shell = nullptr;
+        uint32_t wl_shell_name = 0;
 
 		// NOTE: Deprecated.
 		struct zxdg_exporter_v1 *xdg_exporter_v1 = nullptr;
@@ -231,6 +237,9 @@ public:
 
 		struct wp_viewport *wp_viewport = nullptr;
 		struct wp_fractional_scale_v1 *wp_fractional_scale = nullptr;
+
+        // wl-shell 
+        struct wl_shell_surface* wl_shell_surface = nullptr; 
 
 		// NOTE: Deprecated.
 		struct zxdg_exported_v1 *xdg_exported_v1 = nullptr;
@@ -671,6 +680,9 @@ private:
 	static void _xdg_exported_v2_on_handle(void *data, zxdg_exported_v2 *exported, const char *handle);
 
 	static void _xdg_activation_token_on_done(void *data, struct xdg_activation_token_v1 *xdg_activation_token, const char *token);
+
+	// AURORA_PORTING
+	void _keep_alive_tick();
 
 	// Core Wayland event listeners.
 	static constexpr struct wl_registry_listener wl_registry_listener = {

@@ -1558,9 +1558,34 @@ DisplayServerWayland::DisplayServerWayland(const String &p_rendering_driver, Win
 		}
 
 		if (rendering_driver == "opengl3_es") {
+
+			print_line(vformat("Current rendering driver: %s", rendering_driver));
+			print_line(vformat("EGL manager status: %s", egl_manager ? "Initialized" : "NULL"));
+
 			egl_manager = memnew(EGLManagerWaylandGLES);
 
+			if (egl_manager)
+			{
+
+				print_verbose("EGLManager details:");
+				print_verbose(vformat("context: %s", egl_manager));
+			}
+			else
+			{
+				print_error("EGLManager is not initialized!");
+			}
+
+			Error init_result = egl_manager->initialize(wayland_thread.get_wl_display());
+			if (init_result != OK)
+			{
+				ERR_PRINT(vformat("EGLManager::initialize failed with error: %s", init_result));
+			}
+
 			if (egl_manager->initialize(wayland_thread.get_wl_display()) != OK || egl_manager->open_display(wayland_thread.get_wl_display()) != OK) {
+
+				print_line("WaylandThread status:");
+				print_line(vformat("Display: %s", wayland_thread.get_wl_display()));
+
 				memdelete(egl_manager);
 				egl_manager = nullptr;
 				r_error = ERR_CANT_CREATE;
